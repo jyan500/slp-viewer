@@ -1,4 +1,10 @@
 import type {
+    ClipEnvironment,
+    ClipExportRequest,
+    ClipExportResult,
+    ClipFileKind,
+    ClipProgress,
+    ClipSettings,
     DirectoryListing,
     FolderSearchResponse,
     LoadReplayResult,
@@ -26,6 +32,14 @@ declare global {
             listDirectory: (directoryPath: string, offset: number, limit: number) => Promise<DirectoryListing>;
             searchFolder: (folderPath: string, query: string, offset: number, limit: number) => Promise<FolderSearchResponse>;
             chooseLibraryFolder: (currentFolder: string | null) => Promise<string | null>;
+            getClipSettings: () => Promise<ClipEnvironment>;
+            saveClipSettings: (settings: ClipSettings) => Promise<ClipEnvironment>;
+            chooseClipFile: (kind: ClipFileKind, current: string | null) => Promise<string | null>;
+            chooseClipFolder: (current: string | null) => Promise<string | null>;
+            exportClip: (request: ClipExportRequest) => Promise<ClipExportResult>;
+            cancelClipExport: () => Promise<void>;
+            showClipInFolder: (path: string) => Promise<void>;
+            onClipProgress: (callback: (progress: ClipProgress) => void) => () => void;
         };
     }
 }

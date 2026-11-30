@@ -188,3 +188,48 @@ export interface FolderSearchResponse {
 export type LoadReplayResult =
     | { ok: true; replay: ReplayData }
     | { ok: false; error: string };
+
+// MP4 clip export through Slippi's playback Dolphin.
+// 1 = native (about 640x528), 2 = 2x, 3 = 3x internal resolution.
+export type ClipResolution = 1 | 2 | 3;
+
+export type ClipFileKind = "dolphin" | "iso" | "ffmpeg";
+
+export interface ClipSettings {
+    // Path to Slippi Dolphin.exe from the Slippi Launcher playback folder.
+    dolphinPath: string | null;
+    isoPath: string | null;
+    ffmpegPath: string | null;
+    outputFolder: string | null;
+    resolution: ClipResolution;
+}
+
+export interface ClipEnvironment {
+    // Saved values, with detected defaults filled in for anything unset.
+    settings: ClipSettings;
+    // Why exporting can't work yet; empty when everything was found.
+    problems: string[];
+}
+
+export interface ClipExportRequest {
+    slpPath: string;
+    // Viewer (Slippi) frame numbers, both included in the clip.
+    startFrame: number;
+    endFrame: number;
+    resolution: ClipResolution;
+    outputFolder: string;
+    // Without the extension; made unique if a file with that name exists.
+    fileName: string;
+}
+
+export interface ClipProgress {
+    stage: "preparing" | "rendering" | "encoding";
+    // 0-1 within the stage.
+    fraction: number;
+    // While rendering, the replay frame Dolphin has reached.
+    frame?: number;
+}
+
+export type ClipExportResult =
+    | { ok: true; outputPath: string; droppedFrames: number | null }
+    | { ok: false; error: string; canceled?: boolean; detail?: string };

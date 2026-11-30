@@ -7,6 +7,7 @@ import { registerAnimationHandlers } from "./animations";
 import { registerSavestateHandlers } from "./savestate";
 import { registerLibraryHandlers } from "./library";
 import { registerStadiumHandlers } from "./stadium";
+import { registerClipHandlers } from "./clip";
 import { getDefaultReplayDirectory } from "./paths";
 import type { LoadReplayResult } from "../shared/types";
 
@@ -58,6 +59,7 @@ registerAnimationHandlers();
 registerSavestateHandlers();
 registerLibraryHandlers();
 registerStadiumHandlers();
+registerClipHandlers();
 
 // A replay passed on the command line, e.g. `slp-viewer path/to/game.slp` or "Open with".
 ipcMain.handle("replay:initial-path", (): string | null => {

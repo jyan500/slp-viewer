@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type {
+    ClipEnvironment,
+    ClipExportRequest,
+    ClipExportResult,
+    ClipFileKind,
+    ClipProgress,
+    ClipSettings,
     DirectoryListing,
     FolderSearchResponse,
     LoadReplayResult,
@@ -33,4 +39,21 @@ contextBridge.exposeInMainWorld("api", {
         ipcRenderer.invoke("library:search", folderPath, query, offset, limit),
     chooseLibraryFolder: (currentFolder: string | null): Promise<string | null> =>
         ipcRenderer.invoke("library:choose-folder", currentFolder),
+    getClipSettings: (): Promise<ClipEnvironment> => ipcRenderer.invoke("clip:get-settings"),
+    saveClipSettings: (settings: ClipSettings): Promise<ClipEnvironment> =>
+        ipcRenderer.invoke("clip:save-settings", settings),
+    chooseClipFile: (kind: ClipFileKind, current: string | null): Promise<string | null> =>
+        ipcRenderer.invoke("clip:choose-file", kind, current),
+    chooseClipFolder: (current: string | null): Promise<string | null> =>
+        ipcRenderer.invoke("clip:choose-folder", current),
+    exportClip: (request: ClipExportRequest): Promise<ClipExportResult> => ipcRenderer.invoke("clip:export", request),
+    cancelClipExport: (): Promise<void> => ipcRenderer.invoke("clip:cancel"),
+    showClipInFolder: (path: string): Promise<void> => ipcRenderer.invoke("clip:show-in-folder", path),
+    onClipProgress: (callback: (progress: ClipProgress) => void): (() => void) => {
+        const listener = (_event: Electron.IpcRendererEvent, progress: ClipProgress) => callback(progress);
+        ipcRenderer.on("clip:progress", listener);
+        return () => {
+            ipcRenderer.removeListener("clip:progress", listener);
+        };
+    },
 });

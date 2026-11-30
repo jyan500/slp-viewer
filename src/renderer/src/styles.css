@@ -694,3 +694,72 @@ button.primary:hover:not(:disabled) {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+/* Clip export: in/out marks over the seek bar and the export progress bar. */
+.seek-wrapper {
+    position: relative;
+    display: flex;
+}
+
+.seek-wrapper .seek-bar {
+    position: relative;
+    z-index: 1;
+}
+
+.clip-range {
+    position: absolute;
+    top: 50%;
+    height: 10px;
+    transform: translateY(-50%);
+    background: rgba(254, 198, 95, 0.35);
+    border-radius: 2px;
+    pointer-events: none;
+}
+
+.clip-mark {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 2px;
+    margin-left: -1px;
+    background: #fec65f;
+    pointer-events: none;
+    z-index: 2;
+}
+
+.clip-group button {
+    padding: 4px 8px;
+    font-size: 12px;
+}
+
+.clip-group button.marked {
+    border-color: #fec65f;
+    color: #fed58a;
+}
+
+.clip-progress {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.clip-progress-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-variant-numeric: tabular-nums;
+}
+
+.clip-progress-track {
+    height: 6px;
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+.clip-progress-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.2s linear;
+}
