@@ -4,9 +4,11 @@ import { toast } from "sonner";
 import type {
     ClipEnvironment,
     ClipFileKind,
+    ClipFormat,
     ClipProgress,
     ClipResolution,
     ClipSettings,
+    GifHeight,
     ReplayData,
 } from "../../../shared/types";
 import { FRAMES_PER_SECOND } from "../lib/format";
@@ -14,11 +16,18 @@ import type { ClipMarks } from "./PlaybackControls";
 
 const DEFAULT_CLIP_FRAMES = 360;
 const LONG_CLIP_FRAMES = 2 * 60 * FRAMES_PER_SECOND;
+const GIF_LONG_CLIP_FRAMES = 10 * FRAMES_PER_SECOND;
 
 const RESOLUTIONS: Array<{ value: ClipResolution; label: string }> = [
-    { value: 1, label: "1x native (704×528)" },
-    { value: 2, label: "2x (1408×1056)" },
-    { value: 3, label: "3x (2112×1584)" },
+    { value: 1, label: "1x native (642×528)" },
+    { value: 2, label: "2x (1284×1056)" },
+    { value: 3, label: "3x (1926×1584)" },
+];
+
+const GIF_HEIGHTS: Array<{ value: GifHeight; label: string }> = [
+    { value: 264, label: "Small (320×264)" },
+    { value: 360, label: "Medium (438×360)" },
+    { value: 528, label: "Native (642×528)" },
 ];
 
 const PATH_ROWS: Array<{ kind: ClipFileKind; key: keyof ClipSettings; label: string }> = [
@@ -52,7 +61,7 @@ function getClipFileName(replay: ReplayData, start: number, end: number): string
     return `${players} - ${replay.stageName} - ${start}-${end}`;
 }
 
-function describeProgress(progress: ClipProgress | null, endFrame: number): string {
+function describeProgress(progress: ClipProgress | null, endFrame: number, format: ClipFormat): string {
     if (!progress || progress.stage === "preparing") {
         return "Starting Dolphin…";
     }
@@ -61,7 +70,7 @@ function describeProgress(progress: ClipProgress | null, endFrame: number): stri
             ? `Rendering frame ${progress.frame} / ${endFrame}`
             : "Loading the replay in Dolphin…";
     }
-    return `Encoding MP4 ${Math.round(progress.fraction * 100)}%`;
+    return `Encoding ${format.toUpperCase()} ${Math.round(progress.fraction * 100)}%`;
 }
 
 export function ClipDialog({ replay, currentFrame, marks, onClose }: ClipDialogProps) {
@@ -103,6 +112,7 @@ export function ClipDialog({ replay, currentFrame, marks, onClose }: ClipDialogP
     const isStartValid = Number.isInteger(start) && start >= replay.firstFrame && start <= replay.lastFrame;
     const isEndValid = Number.isInteger(end) && end >= replay.firstFrame && end <= replay.lastFrame;
     const frameCount = isStartValid && isEndValid ? end - start + 1 : 0;
+    const format = settings?.format ?? "mp4";
 
     let blockingReason: string | null = null;
     if (!environment || !settings) {
@@ -158,7 +168,9 @@ export function ClipDialog({ replay, currentFrame, marks, onClose }: ClipDialogP
                 slpPath: replay.filePath,
                 startFrame: start,
                 endFrame: end,
+                format: settings.format,
                 resolution: settings.resolution,
+                gifHeight: settings.gifHeight,
                 outputFolder: settings.outputFolder,
                 fileName: getClipFileName(replay, start, end),
             });
@@ -201,7 +213,7 @@ export function ClipDialog({ replay, currentFrame, marks, onClose }: ClipDialogP
                 onMouseDown={(event) => event.stopPropagation()}
             >
                 <div className="modal-header">
-                    <h2 id="clip-title">Export MP4 clip</h2>
+                    <h2 id="clip-title">Export clip</h2>
                     <button className="icon-button" onClick={onClose} disabled={isExporting} aria-label="Close">
                         <X size={16} />
                     </button>
@@ -242,20 +254,56 @@ export function ClipDialog({ replay, currentFrame, marks, onClose }: ClipDialogP
                         </div>
                     )}
 
-                    <label className="field">
-                        <span className="field-label">Resolution</span>
-                        <select
-                            value={settings?.resolution ?? 2}
-                            disabled={!settings || isExporting}
-                            onChange={(event) => updateSettings({ resolution: Number(event.target.value) as ClipResolution })}
-                        >
-                            {RESOLUTIONS.map((option) => (
-                                <option key={option.value} value={option.value}>
-                                    {option.label}
-                                </option>
-                            ))}
-                        </select>
-                    </label>
+                    <div className="field-row">
+                        <label className="field">
+                            <span className="field-label">Format</span>
+                            <select
+                                value={format}
+                                disabled={!settings || isExporting}
+                                onChange={(event) => updateSettings({ format: event.target.value as ClipFormat })}
+                            >
+                                <option value="mp4">MP4 (with audio)</option>
+                                <option value="gif">GIF (no audio, 50 fps)</option>
+                            </select>
+                        </label>
+                        {format === "gif" ? (
+                            <label className="field">
+                                <span className="field-label">Size</span>
+                                <select
+                                    value={settings?.gifHeight ?? 360}
+                                    disabled={!settings || isExporting}
+                                    onChange={(event) => updateSettings({ gifHeight: Number(event.target.value) as GifHeight })}
+                                >
+                                    {GIF_HEIGHTS.map((option) => (
+                                        <option key={option.value} value={option.value}>
+                                            {option.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        ) : (
+                            <label className="field">
+                                <span className="field-label">Resolution</span>
+                                <select
+                                    value={settings?.resolution ?? 2}
+                                    disabled={!settings || isExporting}
+                                    onChange={(event) => updateSettings({ resolution: Number(event.target.value) as ClipResolution })}
+                                >
+                                    {RESOLUTIONS.map((option) => (
+                                        <option key={option.value} value={option.value}>
+                                            {option.label}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                        )}
+                    </div>
+                    {format === "gif" && frameCount > GIF_LONG_CLIP_FRAMES && (
+                        <div className="notice warning">
+                            <TriangleAlert size={16} />
+                            <span>GIFs get large fast; clips over 10 seconds can be tens of megabytes.</span>
+                        </div>
+                    )}
 
                     {PATH_ROWS.map(({ kind, key, label }) => {
                         const value = settings?.[key];
@@ -299,7 +347,7 @@ export function ClipDialog({ replay, currentFrame, marks, onClose }: ClipDialogP
                         <div className="clip-progress">
                             <div className="clip-progress-label">
                                 <Loader2 size={14} className="spin" />
-                                {describeProgress(progress, end)}
+                                {describeProgress(progress, end, format)}
                             </div>
                             <div className="clip-progress-track">
                                 <div className="clip-progress-fill" style={{ width: `${Math.round((progress?.fraction ?? 0) * 100)}%` }} />

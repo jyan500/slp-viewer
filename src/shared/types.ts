@@ -189,9 +189,14 @@ export type LoadReplayResult =
     | { ok: true; replay: ReplayData }
     | { ok: false; error: string };
 
-// MP4 clip export through Slippi's playback Dolphin.
+// MP4/GIF clip export through Slippi's playback Dolphin.
 // 1 = native (about 640x528), 2 = 2x, 3 = 3x internal resolution.
 export type ClipResolution = 1 | 2 | 3;
+
+export type ClipFormat = "mp4" | "gif";
+
+// GIF output height in pixels; 528 is Melee's native height.
+export type GifHeight = 264 | 360 | 528;
 
 export type ClipFileKind = "dolphin" | "iso" | "ffmpeg";
 
@@ -201,7 +206,11 @@ export interface ClipSettings {
     isoPath: string | null;
     ffmpegPath: string | null;
     outputFolder: string | null;
+    format: ClipFormat;
+    // MP4 only.
     resolution: ClipResolution;
+    // GIF only.
+    gifHeight: GifHeight;
 }
 
 export interface ClipEnvironment {
@@ -216,7 +225,9 @@ export interface ClipExportRequest {
     // Viewer (Slippi) frame numbers, both included in the clip.
     startFrame: number;
     endFrame: number;
+    format: ClipFormat;
     resolution: ClipResolution;
+    gifHeight: GifHeight;
     outputFolder: string;
     // Without the extension; made unique if a file with that name exists.
     fileName: string;

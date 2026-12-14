@@ -1,4 +1,4 @@
-// MP4 clip export: renders a frame range with Slippi's playback Dolphin (frame and
+// MP4/GIF clip export: renders a frame range with Slippi's playback Dolphin (frame and
 // audio dumping turned on), then trims and encodes the dumps with ffmpeg.
 //
 // Dolphin runs from a private copy of the playback install in <userData>/clip-dolphin
@@ -26,9 +26,11 @@ import type {
     ClipExportRequest,
     ClipExportResult,
     ClipFileKind,
+    ClipFormat,
     ClipProgress,
     ClipResolution,
     ClipSettings,
+    GifHeight,
 } from "../shared/types";
 
 const FIRST_GAME_FRAME = -123;
@@ -38,6 +40,10 @@ const FRAMES_PER_SECOND = 60;
 // Melee's correct display aspect ratio.
 const MELEE_ASPECT_WIDTH = 73;
 const MELEE_ASPECT_HEIGHT = 60;
+// GIF frame delays are whole hundredths of a second, so 60 fps can't be stored; 50 fps
+// (2/100 s a frame) plays at true speed.
+const GIF_FRAMES_PER_SECOND = 50;
+const GIF_HEIGHTS: readonly GifHeight[] = [264, 360, 528];
 // Boot plus seeking to the start frame can take a while on a slow machine.
 const DOLPHIN_STALL_TIMEOUT_MS = 90_000;
 const DOLPHIN_EXE = "Slippi Dolphin.exe";
@@ -53,7 +59,9 @@ const DEFAULT_SETTINGS: ClipSettings = {
     isoPath: null,
     ffmpegPath: null,
     outputFolder: null,
+    format: "mp4",
     resolution: 2,
+    gifHeight: 360,
 };
 
 // ---------------------------------------------------------------------------
@@ -128,7 +136,9 @@ function resolveSettings(): ClipSettings {
         isoPath: stored.isoPath ?? detectIsoPath(),
         ffmpegPath: stored.ffmpegPath ?? detectFfmpegPath(),
         outputFolder: stored.outputFolder ?? getDefaultOutputFolder(),
+        format: stored.format === "gif" ? "gif" : "mp4",
         resolution: EFB_SCALE[stored.resolution] ? stored.resolution : DEFAULT_SETTINGS.resolution,
+        gifHeight: GIF_HEIGHTS.includes(stored.gifHeight) ? stored.gifHeight : DEFAULT_SETTINGS.gifHeight,
     };
 }
 
@@ -411,37 +421,48 @@ interface EncodeOptions {
     audioPath: string | null;
     skipFrames: number;
     frameCount: number;
+    format: ClipFormat;
+    gifHeight: GifHeight;
     outputPath: string;
     job: ActiveJob;
     onProgress: (fraction: number) => void;
 }
 
 function encodeWithFfmpeg(options: EncodeOptions): Promise<void> {
-    const { skipFrames, frameCount } = options;
+    const { skipFrames, frameCount, format } = options;
     const seconds = (frames: number) => (frames / FRAMES_PER_SECOND).toFixed(6);
     // fps=60 fills dropped frames from the pts; tpad covers frames lost at the end of
     // the dump when the clip runs to the last frame of the game. The dump is in raw EFB
     // pixels, so it's resized to Melee's display aspect (73:60, Slippi Dolphin's
     // "Force 73:60 (Melee)"), not 4:3, which stretches it horizontally.
-    const videoFilter =
+    const trimmed =
         `[0:v]fps=${FRAMES_PER_SECOND},tpad=stop_mode=clone:stop=${END_PADDING_FRAMES * 2},` +
-        `trim=start_frame=${skipFrames}:end_frame=${skipFrames + frameCount},setpts=PTS-STARTPTS,` +
-        `scale=trunc(ih*${MELEE_ASPECT_WIDTH}/${MELEE_ASPECT_HEIGHT}/2)*2:ih:flags=lanczos,setsar=1,format=yuv420p[v]`;
-    const audioFilter = `[1:a]atrim=start=${seconds(skipFrames)}:duration=${seconds(frameCount)},asetpts=PTS-STARTPTS,apad=whole_dur=${seconds(frameCount)}[a]`;
+        `trim=start_frame=${skipFrames}:end_frame=${skipFrames + frameCount},setpts=PTS-STARTPTS`;
+    const height = format === "gif" ? String(options.gifHeight) : "ih";
+    const scaled = `${trimmed},scale=trunc(${height}*${MELEE_ASPECT_WIDTH}/${MELEE_ASPECT_HEIGHT}/2)*2:${height}:flags=lanczos,setsar=1`;
 
     const args = ["-hide_banner", "-v", "error", "-y", "-i", options.videoPath];
-    if (options.audioPath) {
-        args.push("-i", options.audioPath, "-filter_complex", `${videoFilter};${audioFilter}`, "-map", "[v]", "-map", "[a]");
-        args.push("-c:a", "aac", "-b:a", "192k", "-ar", "48000");
+    let outputFrames = frameCount;
+    if (format === "gif") {
+        // One palette for the whole clip, weighted towards what moves; GIFs have no audio.
+        outputFrames = Math.ceil((frameCount * GIF_FRAMES_PER_SECOND) / FRAMES_PER_SECOND);
+        const gifFilter =
+            `${scaled},fps=${GIF_FRAMES_PER_SECOND},split[a][b];` +
+            `[a]palettegen=stats_mode=diff[p];` +
+            `[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle[v]`;
+        args.push("-filter_complex", gifFilter, "-map", "[v]", "-loop", "0");
     } else {
-        args.push("-filter_complex", videoFilter, "-map", "[v]");
+        const videoFilter = `${scaled},format=yuv420p[v]`;
+        const audioFilter = `[1:a]atrim=start=${seconds(skipFrames)}:duration=${seconds(frameCount)},asetpts=PTS-STARTPTS,apad=whole_dur=${seconds(frameCount)}[a]`;
+        if (options.audioPath) {
+            args.push("-i", options.audioPath, "-filter_complex", `${videoFilter};${audioFilter}`, "-map", "[v]", "-map", "[a]");
+            args.push("-c:a", "aac", "-b:a", "192k", "-ar", "48000");
+        } else {
+            args.push("-filter_complex", videoFilter, "-map", "[v]");
+        }
+        args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-movflags", "+faststart");
     }
-    args.push(
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-        "-movflags", "+faststart",
-        "-progress", "pipe:1", "-nostats",
-        options.outputPath,
-    );
+    args.push("-progress", "pipe:1", "-nostats", options.outputPath);
 
     return new Promise((resolve, reject) => {
         const child = spawn(options.ffmpegPath, args, { windowsHide: true });
@@ -451,7 +472,7 @@ function encodeWithFfmpeg(options: EncodeOptions): Promise<void> {
             const matches = [...chunk.toString().matchAll(/^frame=(\d+)/gm)];
             const last = matches.at(-1);
             if (last) {
-                options.onProgress(Math.min(1, Number(last[1]) / frameCount));
+                options.onProgress(Math.min(1, Number(last[1]) / outputFrames));
             }
         });
         child.stderr.on("data", (chunk: Buffer) => {
@@ -476,10 +497,10 @@ function sanitizeFileName(name: string): string {
     return cleaned || "clip";
 }
 
-function getUniqueOutputPath(folder: string, baseName: string): string {
-    let candidate = join(folder, `${baseName}.mp4`);
+function getUniqueOutputPath(folder: string, baseName: string, extension: ClipFormat): string {
+    let candidate = join(folder, `${baseName}.${extension}`);
     for (let index = 2; existsSync(candidate); index++) {
-        candidate = join(folder, `${baseName} (${index}).mp4`);
+        candidate = join(folder, `${baseName} (${index}).${extension}`);
     }
     return candidate;
 }
@@ -508,7 +529,9 @@ async function exportClip(sender: WebContents, request: ClipExportRequest): Prom
         mkdirSync(request.outputFolder, { recursive: true });
         const dolphinExe = preparePrivateDolphin(dolphinPath);
         mkdirSync(jobDirectory, { recursive: true });
-        configureDumping(dirname(dolphinExe), jobDirectory, request.resolution);
+        const isGif = request.format === "gif";
+        // GIFs are at most native height, so rendering above 1x would only cost time.
+        configureDumping(dirname(dolphinExe), jobDirectory, isGif ? 1 : request.resolution);
         if (job.canceled) {
             throw new ExportCanceled();
         }
@@ -553,13 +576,16 @@ async function exportClip(sender: WebContents, request: ClipExportRequest): Prom
         const droppedFrames = existsSync(ffprobePath) ? countDroppedFrames(ffprobePath, videoPath, skipFrames, frameCount) : null;
 
         sendProgress(sender, { stage: "encoding", fraction: 0 });
-        const outputPath = getUniqueOutputPath(request.outputFolder, sanitizeFileName(request.fileName));
+        const format: ClipFormat = isGif ? "gif" : "mp4";
+        const outputPath = getUniqueOutputPath(request.outputFolder, sanitizeFileName(request.fileName), format);
         await encodeWithFfmpeg({
             ffmpegPath,
             videoPath,
             audioPath: existsSync(audioPath) ? audioPath : null,
             skipFrames,
             frameCount,
+            format,
+            gifHeight: GIF_HEIGHTS.includes(request.gifHeight) ? request.gifHeight : DEFAULT_SETTINGS.gifHeight,
             outputPath,
             job,
             onProgress: (fraction) => sendProgress(sender, { stage: "encoding", fraction }),

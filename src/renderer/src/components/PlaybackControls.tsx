@@ -199,7 +199,7 @@ export function PlaybackControls({
                             <X size={14} />
                         </button>
                     )}
-                    <button onClick={onExportClip} title="Export an MP4 clip rendered by Slippi Dolphin">
+                    <button onClick={onExportClip} title="Export an MP4 or GIF clip rendered by Slippi Dolphin">
                         <Film size={16} />
                         Clip
                     </button>
