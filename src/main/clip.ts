@@ -35,6 +35,9 @@ const FIRST_GAME_FRAME = -123;
 const PREROLL_FRAMES = 300;
 const END_PADDING_FRAMES = 10;
 const FRAMES_PER_SECOND = 60;
+// Melee's correct display aspect ratio.
+const MELEE_ASPECT_WIDTH = 73;
+const MELEE_ASPECT_HEIGHT = 60;
 // Boot plus seeking to the start frame can take a while on a slow machine.
 const DOLPHIN_STALL_TIMEOUT_MS = 90_000;
 const DOLPHIN_EXE = "Slippi Dolphin.exe";
@@ -417,11 +420,13 @@ function encodeWithFfmpeg(options: EncodeOptions): Promise<void> {
     const { skipFrames, frameCount } = options;
     const seconds = (frames: number) => (frames / FRAMES_PER_SECOND).toFixed(6);
     // fps=60 fills dropped frames from the pts; tpad covers frames lost at the end of
-    // the dump when the clip runs to the last frame of the game.
+    // the dump when the clip runs to the last frame of the game. The dump is in raw EFB
+    // pixels, so it's resized to Melee's display aspect (73:60, Slippi Dolphin's
+    // "Force 73:60 (Melee)"), not 4:3, which stretches it horizontally.
     const videoFilter =
         `[0:v]fps=${FRAMES_PER_SECOND},tpad=stop_mode=clone:stop=${END_PADDING_FRAMES * 2},` +
         `trim=start_frame=${skipFrames}:end_frame=${skipFrames + frameCount},setpts=PTS-STARTPTS,` +
-        `scale=trunc(ih*4/3/2)*2:ih:flags=lanczos,setsar=1,format=yuv420p[v]`;
+        `scale=trunc(ih*${MELEE_ASPECT_WIDTH}/${MELEE_ASPECT_HEIGHT}/2)*2:ih:flags=lanczos,setsar=1,format=yuv420p[v]`;
     const audioFilter = `[1:a]atrim=start=${seconds(skipFrames)}:duration=${seconds(frameCount)},asetpts=PTS-STARTPTS,apad=whole_dur=${seconds(frameCount)}[a]`;
 
     const args = ["-hide_banner", "-v", "error", "-y", "-i", options.videoPath];
