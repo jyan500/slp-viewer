@@ -17,7 +17,7 @@
 //   results screens), and the last few frames before it's killed never reach the file,
 //   so it renders END_PADDING_FRAMES past the end.
 import { spawn, execFileSync, type ChildProcess } from "child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { randomUUID } from "crypto";
 import { dirname, join, relative, sep } from "path";
 import { app, dialog, ipcMain, shell, type WebContents } from "electron";
@@ -32,6 +32,7 @@ import type {
     ClipSettings,
     GifHeight,
 } from "../shared/types";
+import { CLIP_SIZE_LIMIT_BYTES } from "../shared/types";
 
 const FIRST_GAME_FRAME = -123;
 const PREROLL_FRAMES = 300;
@@ -61,6 +62,7 @@ const DEFAULT_SETTINGS: ClipSettings = {
     outputFolder: null,
     format: "mp4",
     resolution: 2,
+    limitSize: false,
     gifHeight: 360,
 };
 
@@ -138,6 +140,7 @@ function resolveSettings(): ClipSettings {
         outputFolder: stored.outputFolder ?? getDefaultOutputFolder(),
         format: stored.format === "gif" ? "gif" : "mp4",
         resolution: EFB_SCALE[stored.resolution] ? stored.resolution : DEFAULT_SETTINGS.resolution,
+        limitSize: stored.limitSize === true,
         gifHeight: GIF_HEIGHTS.includes(stored.gifHeight) ? stored.gifHeight : DEFAULT_SETTINGS.gifHeight,
     };
 }
@@ -428,7 +431,13 @@ interface EncodeOptions {
     onProgress: (fraction: number) => void;
 }
 
-function encodeWithFfmpeg(options: EncodeOptions): Promise<void> {
+// How an MP4 is encoded: constant quality, or one pass of a two-pass encode at a
+// target bitrate (used to fit a size limit).
+type Mp4Mode =
+    | { kind: "quality" }
+    | { kind: "bitrate"; pass: 1 | 2; videoKbps: number; audioKbps: number; maxHeight: number | null; passLogPath: string };
+
+function buildEncodeArgs(options: EncodeOptions, mode: Mp4Mode): { args: string[]; outputFrames: number } {
     const { skipFrames, frameCount, format } = options;
     const seconds = (frames: number) => (frames / FRAMES_PER_SECOND).toFixed(6);
     // fps=60 fills dropped frames from the pts; tpad covers frames lost at the end of
@@ -438,32 +447,99 @@ function encodeWithFfmpeg(options: EncodeOptions): Promise<void> {
     const trimmed =
         `[0:v]fps=${FRAMES_PER_SECOND},tpad=stop_mode=clone:stop=${END_PADDING_FRAMES * 2},` +
         `trim=start_frame=${skipFrames}:end_frame=${skipFrames + frameCount},setpts=PTS-STARTPTS`;
-    const height = format === "gif" ? String(options.gifHeight) : "ih";
+    let height = "ih";
+    if (format === "gif") {
+        height = String(options.gifHeight);
+    } else if (mode.kind === "bitrate" && mode.maxHeight !== null) {
+        // Never upscale. The backslash escapes the comma inside the filtergraph.
+        height = `min(ih\\,${mode.maxHeight})`;
+    }
     const scaled = `${trimmed},scale=trunc(${height}*${MELEE_ASPECT_WIDTH}/${MELEE_ASPECT_HEIGHT}/2)*2:${height}:flags=lanczos,setsar=1`;
 
     const args = ["-hide_banner", "-v", "error", "-y", "-i", options.videoPath];
-    let outputFrames = frameCount;
     if (format === "gif") {
         // One palette for the whole clip, weighted towards what moves; GIFs have no audio.
-        outputFrames = Math.ceil((frameCount * GIF_FRAMES_PER_SECOND) / FRAMES_PER_SECOND);
         const gifFilter =
             `${scaled},fps=${GIF_FRAMES_PER_SECOND},split[a][b];` +
             `[a]palettegen=stats_mode=diff[p];` +
             `[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle[v]`;
         args.push("-filter_complex", gifFilter, "-map", "[v]", "-loop", "0");
-    } else {
-        const videoFilter = `${scaled},format=yuv420p[v]`;
-        const audioFilter = `[1:a]atrim=start=${seconds(skipFrames)}:duration=${seconds(frameCount)},asetpts=PTS-STARTPTS,apad=whole_dur=${seconds(frameCount)}[a]`;
-        if (options.audioPath) {
-            args.push("-i", options.audioPath, "-filter_complex", `${videoFilter};${audioFilter}`, "-map", "[v]", "-map", "[a]");
-            args.push("-c:a", "aac", "-b:a", "192k", "-ar", "48000");
-        } else {
-            args.push("-filter_complex", videoFilter, "-map", "[v]");
-        }
-        args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-movflags", "+faststart");
+        args.push("-progress", "pipe:1", "-nostats", options.outputPath);
+        return { args, outputFrames: Math.ceil((frameCount * GIF_FRAMES_PER_SECOND) / FRAMES_PER_SECOND) };
     }
-    args.push("-progress", "pipe:1", "-nostats", options.outputPath);
 
+    const videoFilter = `${scaled},format=yuv420p[v]`;
+    // The first pass of a two-pass encode only analyses the video.
+    const isFirstPass = mode.kind === "bitrate" && mode.pass === 1;
+    if (options.audioPath && !isFirstPass) {
+        const audioFilter = `[1:a]atrim=start=${seconds(skipFrames)}:duration=${seconds(frameCount)},asetpts=PTS-STARTPTS,apad=whole_dur=${seconds(frameCount)}[a]`;
+        const audioKbps = mode.kind === "bitrate" ? mode.audioKbps : 192;
+        args.push("-i", options.audioPath, "-filter_complex", `${videoFilter};${audioFilter}`, "-map", "[v]", "-map", "[a]");
+        args.push("-c:a", "aac", "-b:a", `${audioKbps}k`, "-ar", "48000");
+    } else {
+        args.push("-filter_complex", videoFilter, "-map", "[v]");
+    }
+    if (mode.kind === "quality") {
+        args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "18");
+    } else {
+        // A slower preset gets noticeably more out of a fixed bitrate.
+        args.push("-c:v", "libx264", "-preset", "medium", "-b:v", `${mode.videoKbps}k`);
+        args.push("-pass", String(mode.pass), "-passlogfile", mode.passLogPath);
+    }
+    args.push("-progress", "pipe:1", "-nostats");
+    if (isFirstPass) {
+        args.push("-f", "null", "NUL");
+    } else {
+        args.push("-movflags", "+faststart", options.outputPath);
+    }
+    return { args, outputFrames: frameCount };
+}
+
+function encodeWithFfmpeg(options: EncodeOptions): Promise<void> {
+    return runFfmpeg(options, { kind: "quality" }, options.onProgress);
+}
+
+// Below this video bitrate a clip can't look acceptable at any size, so give up.
+const MIN_VIDEO_KBPS = 150;
+// Room for the MP4 container and x264 overshooting its target.
+const SIZE_LIMIT_MARGIN = 0.94;
+const MAX_COMPRESSION_ATTEMPTS = 3;
+
+// Low bitrates look better at a smaller size than blocky at full size.
+function getMaxHeightForBitrate(videoKbps: number): number | null {
+    if (videoKbps >= 4000) {
+        return null;
+    }
+    return videoKbps >= 2000 ? 720 : 528;
+}
+
+// Re-encodes options.outputPath with two-pass x264 until it fits under limitBytes.
+async function compressToLimit(options: EncodeOptions, limitBytes: number, passLogPath: string): Promise<void> {
+    const limitText = `${limitBytes / 1_000_000} MB`;
+    const durationSeconds = options.frameCount / FRAMES_PER_SECOND;
+    const totalKbps = Math.floor((limitBytes * 8 * SIZE_LIMIT_MARGIN) / durationSeconds / 1000);
+    const audioKbps = options.audioPath ? (totalKbps >= 1500 ? 128 : 96) : 0;
+    let videoKbps = totalKbps - audioKbps;
+
+    for (let attempt = 1; attempt <= MAX_COMPRESSION_ATTEMPTS; attempt++) {
+        if (videoKbps < MIN_VIDEO_KBPS) {
+            throw new Error(`This clip is too long to fit in ${limitText} at a watchable quality. Shorten it or turn off the size limit.`);
+        }
+        const base = { kind: "bitrate", videoKbps, audioKbps, maxHeight: getMaxHeightForBitrate(videoKbps), passLogPath } as const;
+        await runFfmpeg(options, { ...base, pass: 1 }, (fraction) => options.onProgress(fraction * 0.4));
+        await runFfmpeg(options, { ...base, pass: 2 }, (fraction) => options.onProgress(0.4 + fraction * 0.6));
+        const size = statSync(options.outputPath).size;
+        if (size <= limitBytes) {
+            return;
+        }
+        // Overshot: aim lower in proportion, with a little extra room.
+        videoKbps = Math.floor(videoKbps * (limitBytes / size) * 0.95);
+    }
+    throw new Error(`Couldn't compress the clip under ${limitText}. Shorten it or turn off the size limit.`);
+}
+
+function runFfmpeg(options: EncodeOptions, mode: Mp4Mode, onProgress: (fraction: number) => void): Promise<void> {
+    const { args, outputFrames } = buildEncodeArgs(options, mode);
     return new Promise((resolve, reject) => {
         const child = spawn(options.ffmpegPath, args, { windowsHide: true });
         options.job.child = child;
@@ -472,7 +548,7 @@ function encodeWithFfmpeg(options: EncodeOptions): Promise<void> {
             const matches = [...chunk.toString().matchAll(/^frame=(\d+)/gm)];
             const last = matches.at(-1);
             if (last) {
-                options.onProgress(Math.min(1, Number(last[1]) / outputFrames));
+                onProgress(Math.min(1, Number(last[1]) / outputFrames));
             }
         });
         child.stderr.on("data", (chunk: Buffer) => {
@@ -577,8 +653,9 @@ async function exportClip(sender: WebContents, request: ClipExportRequest): Prom
 
         sendProgress(sender, { stage: "encoding", fraction: 0 });
         const format: ClipFormat = isGif ? "gif" : "mp4";
-        const outputPath = getUniqueOutputPath(request.outputFolder, sanitizeFileName(request.fileName), format);
-        await encodeWithFfmpeg({
+        // Encoded inside the job folder and copied out when done, so a canceled or
+        // failed export never leaves a partial file in the output folder.
+        const encodeOptions: EncodeOptions = {
             ffmpegPath,
             videoPath,
             audioPath: existsSync(audioPath) ? audioPath : null,
@@ -586,11 +663,26 @@ async function exportClip(sender: WebContents, request: ClipExportRequest): Prom
             frameCount,
             format,
             gifHeight: GIF_HEIGHTS.includes(request.gifHeight) ? request.gifHeight : DEFAULT_SETTINGS.gifHeight,
-            outputPath,
+            outputPath: join(jobDirectory, `clip.${format}`),
             job,
             onProgress: (fraction) => sendProgress(sender, { stage: "encoding", fraction }),
-        });
-        return { ok: true, outputPath, droppedFrames };
+        };
+        await encodeWithFfmpeg(encodeOptions);
+
+        let compressed = false;
+        if (!isGif && request.limitSize && statSync(encodeOptions.outputPath).size > CLIP_SIZE_LIMIT_BYTES) {
+            sendProgress(sender, { stage: "compressing", fraction: 0 });
+            await compressToLimit(
+                { ...encodeOptions, onProgress: (fraction) => sendProgress(sender, { stage: "compressing", fraction }) },
+                CLIP_SIZE_LIMIT_BYTES,
+                join(jobDirectory, "x264-pass"),
+            );
+            compressed = true;
+        }
+
+        const outputPath = getUniqueOutputPath(request.outputFolder, sanitizeFileName(request.fileName), format);
+        copyFileSync(encodeOptions.outputPath, outputPath);
+        return { ok: true, outputPath, droppedFrames, sizeBytes: statSync(outputPath).size, compressed };
     } catch (error) {
         if (error instanceof ExportCanceled || job.canceled) {
             return { ok: false, error: "Export canceled.", canceled: true };

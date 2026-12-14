@@ -11,6 +11,7 @@ import type {
     GifHeight,
     ReplayData,
 } from "../../../shared/types";
+import { CLIP_SIZE_LIMIT_BYTES } from "../../../shared/types";
 import { FRAMES_PER_SECOND } from "../lib/format";
 import type { ClipMarks } from "./PlaybackControls";
 
@@ -61,6 +62,10 @@ function getClipFileName(replay: ReplayData, start: number, end: number): string
     return `${players} - ${replay.stageName} - ${start}-${end}`;
 }
 
+function formatMegabytes(bytes: number): string {
+    return `${Number((bytes / 1_000_000).toFixed(1))} MB`;
+}
+
 function describeProgress(progress: ClipProgress | null, endFrame: number, format: ClipFormat): string {
     if (!progress || progress.stage === "preparing") {
         return "Starting Dolphin…";
@@ -69,6 +74,9 @@ function describeProgress(progress: ClipProgress | null, endFrame: number, forma
         return progress.fraction > 0 && progress.frame !== undefined
             ? `Rendering frame ${progress.frame} / ${endFrame}`
             : "Loading the replay in Dolphin…";
+    }
+    if (progress.stage === "compressing") {
+        return `Over ${formatMegabytes(CLIP_SIZE_LIMIT_BYTES)}, compressing ${Math.round(progress.fraction * 100)}%`;
     }
     return `Encoding ${format.toUpperCase()} ${Math.round(progress.fraction * 100)}%`;
 }
@@ -170,6 +178,7 @@ export function ClipDialog({ replay, currentFrame, marks, onClose }: ClipDialogP
                 endFrame: end,
                 format: settings.format,
                 resolution: settings.resolution,
+                limitSize: settings.limitSize,
                 gifHeight: settings.gifHeight,
                 outputFolder: settings.outputFolder,
                 fileName: getClipFileName(replay, start, end),
@@ -177,11 +186,16 @@ export function ClipDialog({ replay, currentFrame, marks, onClose }: ClipDialogP
             if (result.ok) {
                 const fileName = result.outputPath.split(/[\\/]/).pop();
                 const dropped = result.droppedFrames ?? 0;
+                const notes = [
+                    result.compressed
+                        ? `${formatMegabytes(result.sizeBytes)}, compressed to fit ${formatMegabytes(CLIP_SIZE_LIMIT_BYTES)}.`
+                        : `${formatMegabytes(result.sizeBytes)}.`,
+                ];
+                if (dropped > 0) {
+                    notes.push(`Dolphin skipped ${dropped} frame${dropped === 1 ? "" : "s"}; they were filled with the previous frame.`);
+                }
                 toast.success(`Saved ${fileName}`, {
-                    description:
-                        dropped > 0
-                            ? `Dolphin skipped ${dropped} frame${dropped === 1 ? "" : "s"}; they were filled with the previous frame.`
-                            : undefined,
+                    description: notes.join(" "),
                     action: { label: "Show in folder", onClick: () => window.api.showClipInFolder(result.outputPath) },
                     duration: 10_000,
                 });
@@ -298,6 +312,23 @@ export function ClipDialog({ replay, currentFrame, marks, onClose }: ClipDialogP
                             </label>
                         )}
                     </div>
+                    {format === "mp4" && (
+                        <label className="checkbox-field">
+                            <input
+                                type="checkbox"
+                                checked={settings?.limitSize ?? false}
+                                disabled={!settings || isExporting}
+                                onChange={(event) => updateSettings({ limitSize: event.target.checked })}
+                            />
+                            <span>
+                                Keep under {formatMegabytes(CLIP_SIZE_LIMIT_BYTES)}
+                                <span className="field-hint">
+                                    {" "}
+                                    · re-encodes only if needed; longer clips are scaled down
+                                </span>
+                            </span>
+                        </label>
+                    )}
                     {format === "gif" && frameCount > GIF_LONG_CLIP_FRAMES && (
                         <div className="notice warning">
                             <TriangleAlert size={16} />

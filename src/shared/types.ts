@@ -209,9 +209,14 @@ export interface ClipSettings {
     format: ClipFormat;
     // MP4 only.
     resolution: ClipResolution;
+    // MP4 only: re-encode to fit under CLIP_SIZE_LIMIT_BYTES if the file is bigger.
+    limitSize: boolean;
     // GIF only.
     gifHeight: GifHeight;
 }
+
+// 8 MB in decimal megabytes, which is also under 8 MiB.
+export const CLIP_SIZE_LIMIT_BYTES = 8_000_000;
 
 export interface ClipEnvironment {
     // Saved values, with detected defaults filled in for anything unset.
@@ -227,6 +232,7 @@ export interface ClipExportRequest {
     endFrame: number;
     format: ClipFormat;
     resolution: ClipResolution;
+    limitSize: boolean;
     gifHeight: GifHeight;
     outputFolder: string;
     // Without the extension; made unique if a file with that name exists.
@@ -234,7 +240,8 @@ export interface ClipExportRequest {
 }
 
 export interface ClipProgress {
-    stage: "preparing" | "rendering" | "encoding";
+    // "compressing": re-encoding an MP4 that came out over the size limit.
+    stage: "preparing" | "rendering" | "encoding" | "compressing";
     // 0-1 within the stage.
     fraction: number;
     // While rendering, the replay frame Dolphin has reached.
@@ -242,5 +249,5 @@ export interface ClipProgress {
 }
 
 export type ClipExportResult =
-    | { ok: true; outputPath: string; droppedFrames: number | null }
+    | { ok: true; outputPath: string; droppedFrames: number | null; sizeBytes: number; compressed: boolean }
     | { ok: false; error: string; canceled?: boolean; detail?: string };

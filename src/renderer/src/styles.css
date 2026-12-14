@@ -602,6 +602,19 @@ button.primary:hover:not(:disabled) {
     color: var(--text-muted);
 }
 
+.checkbox-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.checkbox-field input {
+    margin: 0;
+    accent-color: var(--accent);
+}
+
 .modal input[type="text"],
 .modal select {
     background: var(--background);
