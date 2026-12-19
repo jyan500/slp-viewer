@@ -106,12 +106,15 @@ export interface ReplayData {
     frames: FrameSnapshot[];
 }
 
-// Savestate export settings, persisted in improover/config.txt.
+// Savestate export settings, persisted in improover/config.txt (except playerCode, see
+// src/main/playerCode.ts).
 export interface SavestateSettings {
     exportFolder: string | null;
     // 0 = Game Info, 1 = Name + State Number, 2 = Name + Frame Number
     namingStyle: number;
     clipLength: number;
+    // The user's own Slippi connect code; their player is selected by default.
+    playerCode: string | null;
 }
 
 export interface SavestateEnvironment extends SavestateSettings {

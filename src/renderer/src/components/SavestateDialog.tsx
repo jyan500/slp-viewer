@@ -33,10 +33,17 @@ function getPlayerLabel(player: PlayerInfo): string {
     return name ? `${player.characterName} · ${name}` : player.characterName;
 }
 
+function isOwnPlayer(player: PlayerInfo, playerCode: string): boolean {
+    const code = playerCode.trim().toLowerCase();
+    return code !== "" && player.connectCode.toLowerCase() === code;
+}
+
 export function SavestateDialog({ replay, initialFrame, onClose }: SavestateDialogProps) {
     const [environment, setEnvironment] = useState<SavestateEnvironment | null>(null);
     const [frameText, setFrameText] = useState(String(initialFrame));
-    const [player, setPlayer] = useState<"low" | "high">("low");
+    // null until the user picks a player; the default follows their Slippi code.
+    const [chosenPlayer, setChosenPlayer] = useState<"low" | "high" | null>(null);
+    const [playerCode, setPlayerCode] = useState("");
     const [mode, setMode] = useState<ClipMode>("end");
     const [clipLengthText, setClipLengthText] = useState("360");
     const [namingStyle, setNamingStyle] = useState(0);
@@ -46,6 +53,8 @@ export function SavestateDialog({ replay, initialFrame, onClose }: SavestateDial
 
     // The DLL identifies players as the lower or higher of the two ports.
     const playersByPort = useMemo(() => [...replay.players].sort((first, second) => first.port - second.port), [replay]);
+    const ownPlayerIndex = playersByPort.findIndex((info) => isOwnPlayer(info, playerCode));
+    const player = chosenPlayer ?? (ownPlayerIndex === 1 ? "high" : "low");
 
     useEffect(() => {
         window.api
@@ -55,6 +64,7 @@ export function SavestateDialog({ replay, initialFrame, onClose }: SavestateDial
                 setClipLengthText(String(loaded.clipLength));
                 setNamingStyle(loaded.namingStyle);
                 setExportFolder(loaded.exportFolder);
+                setPlayerCode(loaded.playerCode ?? "");
             })
             .catch((error: unknown) => {
                 const message = error instanceof Error ? error.message : String(error);
@@ -105,7 +115,7 @@ export function SavestateDialog({ replay, initialFrame, onClose }: SavestateDial
         }
         setIsExporting(true);
         try {
-            await window.api.saveSavestateSettings({ exportFolder, namingStyle, clipLength });
+            await window.api.saveSavestateSettings({ exportFolder, namingStyle, clipLength, playerCode });
             const result = await window.api.exportSavestate({
                 slpPath: replay.filePath,
                 frame,
@@ -163,7 +173,7 @@ export function SavestateDialog({ replay, initialFrame, onClose }: SavestateDial
                                         key={info.playerIndex}
                                         className={`player-option${player === value ? " selected" : ""}`}
                                         style={{ borderColor: player === value ? getPortColor(info.playerIndex) : undefined }}
-                                        onClick={() => setPlayer(value)}
+                                        onClick={() => setChosenPlayer(value)}
                                     >
                                         <span className="player-port" style={{ background: getPortColor(info.playerIndex) }}>
                                             P{info.port}
@@ -174,6 +184,19 @@ export function SavestateDialog({ replay, initialFrame, onClose }: SavestateDial
                             })}
                         </div>
                     </div>
+
+                    <label className="field">
+                        <span className="field-label">Your Slippi code</span>
+                        <input
+                            type="text"
+                            value={playerCode}
+                            placeholder="ABC#123"
+                            onChange={(event) => setPlayerCode(event.target.value)}
+                        />
+                        <span className="field-hint">
+                            Your player is selected by default. Saved on export; leave blank to use your Slippi Launcher account.
+                        </span>
+                    </label>
 
                     <div className="field-row">
                         <label className="field">

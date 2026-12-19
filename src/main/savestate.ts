@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, dirname, extname, join } from "path";
 import { app, dialog, ipcMain, utilityProcess } from "electron";
 import { getBundledImprooverDirectory, getImprooverDirectory, seedImprooverFile } from "./paths";
+import { getPlayerCode, savePlayerCode } from "./playerCode";
 import type {
     SavestateEnvironment,
     SavestateExportRequest,
@@ -82,6 +83,7 @@ function readSettings(): SavestateSettings {
         exportFolder: exportFolder && exportFolder !== UNSET_PATH ? exportFolder : null,
         namingStyle: parseInteger(lines[CONFIG_LINE_NAMING_STYLE], 0),
         clipLength: parseInteger(lines[CONFIG_LINE_CLIP_LENGTH], DEFAULT_CLIP_LENGTH),
+        playerCode: getPlayerCode(),
     };
 }
 
@@ -96,6 +98,7 @@ function writeSettings(settings: SavestateSettings): void {
     const configPath = getConfigPath();
     mkdirSync(dirname(configPath), { recursive: true });
     writeFileSync(configPath, text, "utf8");
+    savePlayerCode(settings.playerCode);
 }
 
 function getEnvironment(): SavestateEnvironment {
